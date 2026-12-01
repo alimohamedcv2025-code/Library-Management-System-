@@ -76,7 +76,7 @@
             <a href="/books">Books</a>
             <a href="/members">Members</a>
             <a href="/loans">Loans &amp; Fines</a>
-            <a href="/admin" class="active">Admin</a>
+            {% if user_role == "admin" %}<a href="/admin" class="active">Admin</a> <a href="/catalog/author">Catalog</a>{% endif %}<form method="POST" action="/logout" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Logout</button></form>
         </div>
     </div>
 
@@ -98,7 +98,7 @@
 
         <div class="panel">
             <h2>Library Overview</h2>
-            <div class="stats-grid">
+            {% if stats_error %}<p role="alert">Statistics unavailable. Verify database migration and connection.</p>{% else %}<div class="stats-grid">
                 <div class="stat-card">
                     <div class="stat-label">Total Books</div>
                     <div class="stat-value">{{ stats.total_books }}</div>
@@ -127,7 +127,7 @@
                     <div class="stat-label">Total Fines</div>
                     <div class="stat-value">{{ "%.2f"|format(stats.total_fines) }}</div>
                 </div>
-            </div>
+            </div>{% endif %}
         </div>
     </div>
 </body>

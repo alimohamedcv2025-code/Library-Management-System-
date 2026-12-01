@@ -1,4 +1,10 @@
-from flask import Flask, render_template, request, redirect, url_for
+import os
+import secrets
+import hmac
+from flask import Flask, render_template, request, redirect, url_for, session, abort
+from werkzeug.security import check_password_hash
+from db import transaction, fetch_all, required_text, positive_id
+from catalog_service import CATALOGS, list_catalog, save_catalog, delete_catalog
 from db import DatabaseError
 from books_service import (
     get_publishers,
@@ -28,6 +34,72 @@ from loans_service import (
 from admin_service import get_system_health, get_dashboard_stats
 
 app = Flask(__name__)
+app.config.update(SECRET_KEY=os.getenv("LIBRARY_SECRET_KEY") or secrets.token_hex(32),
+                  SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
+                  SESSION_COOKIE_SECURE=os.getenv("LIBRARY_SECURE_COOKIE")=="1")
+
+@app.context_processor
+def security_context():
+    return {"csrf_token": session.setdefault("csrf", secrets.token_hex(32)),
+            "user_role": session.get("role")}
+
+@app.before_request
+def protect():
+    if request.method == "POST":
+        expected = session.get("csrf", "")
+        supplied = request.form.get("csrf_token", "")
+        if not expected or not hmac.compare_digest(expected, supplied):
+            abort(400, "Invalid CSRF token")
+    if request.endpoint in ("login", "static"):
+        return
+    if not session.get("role"):
+        return redirect(url_for("login"))
+    if (request.path.startswith(("/admin", "/catalog", "/loans/fine/")) and
+            session.get("role") != "admin"):
+        abort(403)
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    message = ""
+    if request.method == "POST":
+        username = request.form.get("username", "")
+        password = request.form.get("password", "")
+        for role in ("admin", "staff"):
+            name = os.getenv(f"LIBRARY_{role.upper()}_USER")
+            password_hash = os.getenv(f"LIBRARY_{role.upper()}_HASH")
+            if name and password_hash and hmac.compare_digest(username, name) and check_password_hash(password_hash, password):
+                session.clear()
+                session["role"] = role
+                return redirect(url_for("books_page"))
+        message = "Invalid credentials or account not configured."
+    return render_template("login.html", message=message)
+
+@app.post("/logout")
+def logout():
+    session.clear()
+    return redirect(url_for("login"))
+
+@app.route("/catalog/<kind>", methods=["GET", "POST"])
+def catalog_page(kind):
+    if kind not in CATALOGS:
+        abort(404)
+    message = ""
+    error = False
+    try:
+        if request.method == "POST":
+            record_id = request.form.get("record_id")
+            if request.form.get("action") == "delete":
+                delete_catalog(kind, record_id)
+            else:
+                save_catalog(kind, request.form, record_id)
+            return redirect(url_for("catalog_page", kind=kind))
+        rows = list_catalog(kind)
+    except (DatabaseError, ValueError) as exc:
+        rows = []
+        message, error = str(exc), True
+    return render_template("catalog.html", kind=kind, catalogs=CATALOGS,
+                           fields=CATALOGS[kind][1], rows=rows, message=message, error=error)
+
 
 
 @app.route("/")
@@ -104,6 +176,7 @@ def books_update(book_id):
             publisher_code=request.form.get("publisher_code", "").strip(),
             vendor_code=request.form.get("vendor_code", "").strip(),
             library_id=request.form.get("library_id", "").strip(),
+            author_code=request.form.get("author_code"),
         )
         return redirect(url_for("books_page", msg="Book updated successfully."))
     except (DatabaseError, ValueError) as ex:
@@ -173,6 +246,7 @@ def members_update(mem_id):
             state=request.form.get("state", "").strip(),
             city=request.form.get("city", "").strip(),
             pin_code=request.form.get("pin_code", "").strip(),
+            contact_no=request.form.get("contact_no"),
         )
         return redirect(url_for("members_page", msg="Member updated successfully."))
     except (DatabaseError, ValueError) as ex:
@@ -281,8 +355,8 @@ def admin_page():
             "active_loans": 0,
             "total_fines": 0.0,
         }
-        return render_template("admin.html", health=health, stats=empty_stats)
+        return render_template("admin.html", health=health, stats=empty_stats, stats_error=True), 503
 
 
 if __name__ == "__main__":
-    app.run(debug=True)
+    app.run(host='127.0.0.1', debug=False)

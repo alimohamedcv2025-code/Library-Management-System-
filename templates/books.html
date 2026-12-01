@@ -119,7 +119,7 @@
             <a href="/books" class="active">Books</a>
             <a href="/members">Members</a>
             <a href="/loans">Loans &amp; Fines</a>
-            <a href="/admin">Admin</a>
+            {% if user_role == "admin" %}<a href="/admin">Admin</a> <a href="/catalog/author">Catalog</a>{% endif %}<form method="POST" action="/logout" style="display:inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit">Logout</button></form>
         </div>
     </div>
 
@@ -131,6 +131,7 @@
         <div class="panel">
             <h2>Add New Book</h2>
             <form method="POST" action="/books/add">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                 <div class="form-grid">
                     <div>
                         <label for="title">Title</label>
@@ -142,14 +143,11 @@
                     </div>
                     <div>
                         <label for="book_status">Status</label>
-                        <select id="book_status" name="book_status">
-                            <option value="Available">Available</option>
-                            <option value="Borrowed">Borrowed</option>
-                        </select>
+                        <input value="Available" readonly><input type="hidden" name="book_status" value="Available">
                     </div>
                     <div>
                         <label for="publisher_code">Publisher</label>
-                        <select id="publisher_code" name="publisher_code">
+                        <select id="publisher_code" name="publisher_code" required>
                             <option value="">-- None --</option>
                             {% for p in publishers %}
                             <option value="{{ p[0] }}">{{ p[1] }}</option>
@@ -167,7 +165,7 @@
                     </div>
                     <div>
                         <label for="library_id">Library</label>
-                        <select id="library_id" name="library_id">
+                        <select id="library_id" name="library_id" required>
                             <option value="">-- None --</option>
                             {% for lib in libraries %}
                             <option value="{{ lib[0] }}">{{ lib[1] }}</option>
@@ -237,18 +235,17 @@
                         <td>
                             <div class="actions">
                                 <form method="POST" action="/books/update/{{ b[0] }}" class="inline-edit">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                                     <input type="text" name="title" value="{{ b[1] }}" required>
                                     <input type="number" step="0.01" name="book_price" value="{{ b[2] if b[2] is not none else '' }}">
-                                    <select name="book_status">
-                                        <option value="Available" {{ 'selected' if b[3] == 'Available' else '' }}>Available</option>
-                                        <option value="Borrowed" {{ 'selected' if b[3] == 'Borrowed' else '' }}>Borrowed</option>
-                                    </select>
-                                    <input type="hidden" name="publisher_code" value="{{ b[4] if b[4] is not none else '' }}">
-                                    <input type="hidden" name="vendor_code" value="{{ b[6] if b[6] is not none else '' }}">
-                                    <input type="hidden" name="library_id" value="{{ b[7] if b[7] is not none else '' }}">
+                                    <input value="{{ b[3] }}" readonly><input type="hidden" name="book_status" value="{{ b[3] }}">
+                                    <select name="publisher_code" required aria-label="publisher_code">{% for item in publishers %}<option value="{{ item[0] }}" {% if item[0] == b[4] %}selected{% endif %}>{{ item[1] or item[0] }}</option>{% endfor %}</select>
+                                    <select name="vendor_code"  aria-label="vendor_code"><option value="">No vendor</option>{% for item in vendors %}<option value="{{ item[0] }}" {% if item[0] == b[6] %}selected{% endif %}>{{ item[1] or item[0] }}</option>{% endfor %}</select>
+                                    <select name="library_id" required aria-label="library_id">{% for item in libraries %}<option value="{{ item[0] }}" {% if item[0] == b[7] %}selected{% endif %}>{{ item[1] or item[0] }}</option>{% endfor %}</select><input name="author_code" value="{{ b[10] or '' }}" placeholder="Author IDs, comma separated" aria-label="Author IDs">
                                     <button type="submit" class="btn-success">Save</button>
                                 </form>
                                 <form method="POST" action="/books/delete/{{ b[0] }}" onsubmit="return confirm('Delete this book?');">
+<input type="hidden" name="csrf_token" value="{{ csrf_token }}">
                                     <button type="submit" class="btn-danger">Delete</button>
                                 </form>
                             </div>
