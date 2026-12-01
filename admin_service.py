@@ -17,7 +17,7 @@ def get_system_health():
         return {
             "connected": False,
             "db_name": "library_db",
-            "version": str(ex),
+            "version": "Connection unavailable",
             "default_loan_days": 14,
             "default_fine_per_day": 5.0,
         }
@@ -58,7 +58,7 @@ def get_dashboard_stats():
     if active_rows:
         stats["active_loans"] = active_rows[0][0]
 
-    _, fine_rows = fetch_all("SELECT COALESCE(SUM(fine_amount), 0) FROM dbo.Loan_Fine;")
+    _, fine_rows = fetch_all("SELECT COALESCE(SUM(fine_amount), 0) FROM dbo.loan WHERE return_date IS NOT NULL;")
     if fine_rows:
         stats["total_fines"] = float(fine_rows[0][0])
 

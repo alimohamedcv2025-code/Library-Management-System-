@@ -1,4 +1,4 @@
-from db import fetch_all, execute_query
+from db import fetch_all, transaction, required_text
 
 
 def list_members(search=""):
@@ -27,7 +27,7 @@ def list_members(search=""):
             OR m.city LIKE '%' + ? + '%'
             OR m.state LIKE '%' + ? + '%'
             OR m.pin_code LIKE '%' + ? + '%'
-            OR mc.contact_no LIKE '%' + ? + '%'
+            OR EXISTS (SELECT 1 FROM dbo.member_contact x WHERE x.mem_id=m.mem_id AND x.contact_no LIKE '%' + ? + '%')
         )
         GROUP BY
             m.mem_id,
@@ -43,66 +43,45 @@ def list_members(search=""):
     return rows
 
 
-def add_member(f_name, l_name, mem_type, state="", city="", pin_code="", contact_no=""):
-    insert_sql = """
-        INSERT INTO dbo.member (f_name, l_name, mem_type, state, city, pin_code)
-        OUTPUT INSERTED.mem_id
-        VALUES (?, ?, ?, ?, ?, ?);
-    """
-    _, inserted_rows = fetch_all(
-        insert_sql,
-        (
-            f_name,
-            l_name,
-            mem_type,
-            state or None,
-            city or None,
-            pin_code or None,
-        ),
-    )
-    new_mem_id = inserted_rows[0][0] if inserted_rows else None
 
-    if new_mem_id and contact_no:
-        execute_query(
-            "INSERT INTO dbo.member_contact (mem_id, contact_no) VALUES (?, ?);",
-            (new_mem_id, contact_no),
-        )
-    return new_mem_id
+def _values(f_name,l_name,mem_type,state,city,pin_code):
+    return (required_text(f_name,"First name",50),required_text(l_name,"Last name",50),
+            required_text(mem_type,"Member type",30,True),required_text(state,"State",50,True),
+            required_text(city,"City",50,True),required_text(pin_code,"PIN",10,True))
 
+def _contacts(cur, mid, contact_no):
+    if contact_no is None:
+        return
+    contacts = {required_text(c,"Contact",20) for c in contact_no.split(",") if c.strip()}
+    cur.execute("DELETE FROM dbo.member_contact WHERE mem_id=?",mid)
+    for c in sorted(contacts):
+        cur.execute("INSERT INTO dbo.member_contact(mem_id,contact_no) VALUES (?,?)",mid,c)
 
-def update_member(mem_id, f_name, l_name, mem_type, state="", city="", pin_code=""):
-    sql = """
-        UPDATE dbo.member
-        SET f_name = ?,
-            l_name = ?,
-            mem_type = ?,
-            state = ?,
-            city = ?,
-            pin_code = ?
-        WHERE mem_id = ?;
-    """
-    return execute_query(
-        sql,
-        (
-            f_name,
-            l_name,
-            mem_type,
-            state or None,
-            city or None,
-            pin_code or None,
-            int(mem_id),
-        ),
-    )
+def add_member(f_name,l_name,mem_type,state="",city="",pin_code="",contact_no=""):
+    values = _values(f_name,l_name,mem_type,state,city,pin_code)
+    with transaction() as cur:
+        cur.execute("INSERT INTO dbo.member(f_name,l_name,mem_type,state,city,pin_code) OUTPUT INSERTED.mem_id VALUES (?,?,?,?,?,?)",values)
+        mid=cur.fetchone()[0]
+        _contacts(cur,mid,contact_no)
+        return mid
 
-
-def add_member_contact(mem_id, contact_no):
-    return execute_query(
-        "INSERT INTO dbo.member_contact (mem_id, contact_no) VALUES (?, ?);",
-        (int(mem_id), contact_no),
-    )
-
+def update_member(mem_id,f_name,l_name,mem_type,state="",city="",pin_code="",contact_no=None):
+    values = _values(f_name,l_name,mem_type,state,city,pin_code)
+    with transaction() as cur:
+        cur.execute("UPDATE dbo.member SET f_name=?,l_name=?,mem_type=?,state=?,city=?,pin_code=? WHERE mem_id=?",(*values,mem_id))
+        if cur.rowcount != 1:
+            raise ValueError("Member not found.")
+        _contacts(cur,mem_id,contact_no)
+        return 1
 
 def delete_member(mem_id):
-    mid = int(mem_id)
-    execute_query("DELETE FROM dbo.member_contact WHERE mem_id = ?;", (mid,))
-    return execute_query("DELETE FROM dbo.member WHERE mem_id = ?;", (mid,))
+    with transaction() as cur:
+        cur.execute("SELECT mem_id FROM dbo.member WITH (UPDLOCK,HOLDLOCK) WHERE mem_id=?",mem_id)
+        if not cur.fetchone():
+            raise ValueError("Member not found.")
+        cur.execute("SELECT TOP 1 loan_id FROM dbo.loan WHERE mem_id=?",mem_id)
+        if cur.fetchone():
+            raise ValueError("Cannot delete a member with loan history.")
+        cur.execute("DELETE FROM dbo.member_contact WHERE mem_id=?",mem_id)
+        cur.execute("DELETE FROM dbo.member WHERE mem_id=?",mem_id)
+        return cur.rowcount

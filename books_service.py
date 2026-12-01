@@ -1,4 +1,4 @@
-from db import fetch_all, execute_query, DatabaseError
+from db import fetch_all, transaction, required_text, positive_id, money
 
 
 def get_publishers():
@@ -44,13 +44,14 @@ def list_books(search="", status=""):
             COALESCE(
                 STRING_AGG(a.author_name, ', ') WITHIN GROUP (ORDER BY a.author_name),
                 ''
-            ) AS authors
+            ) AS authors,
+            (SELECT STRING_AGG(CONVERT(varchar(12), x.author_code), ',') FROM dbo.book_author x WHERE x.book_id=b.book_id) AS author_ids
         FROM dbo.book AS b
         LEFT JOIN dbo.publisher AS p ON b.publisher_code = p.publisher_code
         LEFT JOIN dbo.library AS l ON b.library_id = l.library_id
         LEFT JOIN dbo.book_author AS ba ON b.book_id = ba.book_id
         LEFT JOIN dbo.author AS a ON ba.author_code = a.author_code
-        WHERE (? = '' OR b.title LIKE '%' + ? + '%' OR a.author_name LIKE '%' + ? + '%')
+        WHERE (? = '' OR b.title LIKE '%' + ? + '%' OR EXISTS (SELECT 1 FROM dbo.book_author x JOIN dbo.author ax ON ax.author_code=x.author_code WHERE x.book_id=b.book_id AND ax.author_name LIKE '%' + ? + '%'))
           AND (? = '' OR b.book_status = ?)
         GROUP BY
             b.book_id,
@@ -68,53 +69,45 @@ def list_books(search="", status=""):
     return rows
 
 
+
+def _values(title, book_price, publisher_code, vendor_code, library_id):
+    return (required_text(title, "Title", 150), money(book_price, "Price", optional=True),
+            positive_id(publisher_code, "publisher"), positive_id(vendor_code, "vendor", optional=True),
+            positive_id(library_id, "library"))
+
+def _authors(cur, book_id, author_code):
+    if author_code is None:
+        return
+    ids = {positive_id(x.strip(), "author") for x in str(author_code).split(",") if x.strip()}
+    cur.execute("DELETE FROM dbo.book_author WHERE book_id=?", book_id)
+    for aid in sorted(ids):
+        cur.execute("INSERT INTO dbo.book_author (book_id,author_code) VALUES (?,?)", book_id, aid)
+
 def add_book(title, book_price, book_status, publisher_code, vendor_code, library_id, author_code=None):
-    price_val = float(book_price) if book_price not in (None, "") else None
-    pub_val = int(publisher_code) if publisher_code not in (None, "") else None
-    ven_val = int(vendor_code) if vendor_code not in (None, "") else None
-    lib_val = int(library_id) if library_id not in (None, "") else None
-    status_val = book_status if book_status in ("Available", "Borrowed") else "Available"
+    values = _values(title, book_price, publisher_code, vendor_code, library_id)
+    with transaction() as cur:
+        cur.execute("INSERT INTO dbo.book(title,book_price,book_status,publisher_code,vendor_code,library_id) OUTPUT INSERTED.book_id VALUES (?,?,'Available',?,?,?)", values)
+        bid = cur.fetchone()[0]
+        _authors(cur, bid, author_code)
+        return bid
 
-    insert_sql = """
-        INSERT INTO dbo.book (title, book_price, book_status, publisher_code, vendor_code, library_id)
-        OUTPUT INSERTED.book_id
-        VALUES (?, ?, ?, ?, ?, ?);
-    """
-    _, inserted_rows = fetch_all(insert_sql, (title, price_val, status_val, pub_val, ven_val, lib_val))
-    new_book_id = inserted_rows[0][0] if inserted_rows else None
-
-    if new_book_id and author_code not in (None, ""):
-        execute_query(
-            "INSERT INTO dbo.book_author (book_id, author_code) VALUES (?, ?);",
-            (new_book_id, int(author_code)),
-        )
-    return new_book_id
-
-
-def update_book(book_id, title, book_price, book_status, publisher_code, vendor_code, library_id):
-    price_val = float(book_price) if book_price not in (None, "") else None
-    pub_val = int(publisher_code) if publisher_code not in (None, "") else None
-    ven_val = int(vendor_code) if vendor_code not in (None, "") else None
-    lib_val = int(library_id) if library_id not in (None, "") else None
-    status_val = book_status if book_status in ("Available", "Borrowed") else "Available"
-
-    sql = """
-        UPDATE dbo.book
-        SET title = ?,
-            book_price = ?,
-            book_status = ?,
-            publisher_code = ?,
-            vendor_code = ?,
-            library_id = ?
-        WHERE book_id = ?;
-    """
-    return execute_query(
-        sql,
-        (title, price_val, status_val, pub_val, ven_val, lib_val, int(book_id)),
-    )
-
+def update_book(book_id, title, book_price, book_status, publisher_code, vendor_code, library_id, author_code=None):
+    values = _values(title, book_price, publisher_code, vendor_code, library_id)
+    with transaction() as cur:
+        cur.execute("UPDATE dbo.book SET title=?,book_price=?,publisher_code=?,vendor_code=?,library_id=? WHERE book_id=?", (*values, book_id))
+        if cur.rowcount != 1:
+            raise ValueError("Book not found.")
+        _authors(cur, book_id, author_code)
+        return 1
 
 def delete_book(book_id):
-    bid = int(book_id)
-    execute_query("DELETE FROM dbo.book_author WHERE book_id = ?;", (bid,))
-    return execute_query("DELETE FROM dbo.book WHERE book_id = ?;", (bid,))
+    with transaction() as cur:
+        cur.execute("SELECT book_id FROM dbo.book WITH (UPDLOCK,HOLDLOCK) WHERE book_id=?", book_id)
+        if not cur.fetchone():
+            raise ValueError("Book not found.")
+        cur.execute("SELECT TOP 1 loan_id FROM dbo.loan WHERE book_id=?", book_id)
+        if cur.fetchone():
+            raise ValueError("Cannot delete a book with loan history.")
+        cur.execute("DELETE FROM dbo.book_author WHERE book_id=?", book_id)
+        cur.execute("DELETE FROM dbo.book WHERE book_id=?", book_id)
+        return cur.rowcount
